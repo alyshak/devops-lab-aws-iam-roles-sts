@@ -13,7 +13,7 @@ That is the lab. The first job is to **stop the bleeding**: the key must stop wo
 > **Your mission**
 > - See, with your own eyes, what the leaked key can do
 > - Deactivate it, the way you would in the first ten minutes of an incident
-> - Create the role `clippy-export-writer`: a **trust policy** (who may become it) and a **permission policy** (what it may do)
+> - Create the role `clippy-export-writer-<handle>`: a **trust policy** (who may become it) and a **permission policy** (what it may do)
 > - Assume it with STS and prove what the temporary credentials can and cannot do
 > - Tear everything down and prove it
 
@@ -29,7 +29,7 @@ That is the lab. The first job is to **stop the bleeding**: the key must stop wo
 ./setup.sh
 ```
 
-It creates the bucket `clippy-iamlab-<your account id>` (with a private customer list in `private/` and nothing in `exports/`), the IAM user `clippy-export-legacy`, and writes that user's access key to `.legacy-key.env` (gitignored; in the story, this is the file that was committed).
+Everyone on the course shares one AWS account, so every name carries **your handle** (your IAM user name, shortened; `setup.sh` prints it, or run `bash .lab/handle.sh`). Wherever this page says `<handle>`, use that word. Never touch something that carries someone else's. It creates the bucket `clippy-iamlab-<handle>-<your account id>` (with a private customer list in `private/` and nothing in `exports/`), the IAM user `clippy-export-legacy-<handle>`, and writes that user's access key to `.legacy-key.env` (gitignored; in the story, this is the file that was committed).
 
 2. Look at the user and its policy in the **IAM console**. What can it do? Which resources does it name?
 
@@ -40,7 +40,7 @@ It creates the bucket `clippy-iamlab-<your account id>` (with a private customer
 Use the leaked key from a shell that does **not** have your own credentials (the subshell below loads only the old key):
 
 ```bash
-B=clippy-iamlab-$(aws sts get-caller-identity --query Account --output text)
+B=clippy-iamlab-$(bash .lab/handle.sh)-$(aws sts get-caller-identity --query Account --output text)
 ( set -a; . ./.legacy-key.env; set +a
   aws sts get-caller-identity
   aws s3 ls s3://$B/
@@ -56,8 +56,8 @@ B=clippy-iamlab-$(aws sts get-caller-identity --query Account --output text)
 In an incident the order matters: **cut the access first, investigate second**. Make the leaked key unusable without deleting it (so the evidence stays):
 
 ```bash
-aws iam list-access-keys --user-name clippy-export-legacy
-aws iam update-access-key --user-name clippy-export-legacy --access-key-id <the key id> --status Inactive
+aws iam list-access-keys --user-name clippy-export-legacy-<handle>
+aws iam update-access-key --user-name clippy-export-legacy-<handle> --access-key-id <the key id> --status Inactive
 ```
 
 Run Part 1 again. What do you see now?
@@ -68,11 +68,11 @@ Run Part 1 again. What do you see now?
 
 ## Part 3 - Second answer: build the role
 
-Create the role `clippy-export-writer` (console first, then the CLI):
+Create the role `clippy-export-writer-<handle>` (console first, then the CLI):
 
 1. **Trust policy**: who is allowed to assume the role. Trust **one** principal: your own identity (the ARN printed by `aws sts get-caller-identity`; for an assumed role or SSO session, the ARN of the *role*, not of the session). `Principal: "*"` would let anyone in the world try.
 2. **Maximum session duration**: 1 hour.
-3. **Permission policy** (inline): allow **exactly one action**, `s3:PutObject`, on **exactly one resource**: the folder `exports/` of the bucket (`arn:aws:s3:::clippy-iamlab-<id>/exports/*`). No `s3:*`, no `Resource: "*"`, no managed policies.
+3. **Permission policy** (inline): allow **exactly one action**, `s3:PutObject`, on **exactly one resource**: the folder `exports/` of the bucket (`arn:aws:s3:::clippy-iamlab-<handle>-<account id>/exports/*`). No `s3:*`, no `Resource: "*"`, no managed policies.
 
 > **Think** The permission policy and the trust policy are two different documents with two different questions. Say in one sentence what question each answers. If you swapped them by mistake, which error would you get?
 
@@ -83,7 +83,7 @@ Wait ten seconds (IAM is eventually consistent).
 ## Part 4 - Become the role
 
 ```bash
-aws sts assume-role --role-arn arn:aws:iam::<account>:role/clippy-export-writer \
+aws sts assume-role --role-arn arn:aws:iam::<account>:role/clippy-export-writer-<handle> \
   --role-session-name export-job --duration-seconds 900
 ```
 

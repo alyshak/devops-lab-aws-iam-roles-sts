@@ -3,8 +3,14 @@ import json, os, subprocess, sys, time
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 os.chdir(ROOT)
 ACCOUNT = sys.argv[1]
-B = "clippy-iamlab-" + ACCOUNT
-ROLE = "clippy-export-writer"
+try:
+    H = subprocess.check_output(["bash", ".lab/handle.sh"], stderr=subprocess.STDOUT, text=True).strip()
+except subprocess.CalledProcessError as e:
+    print(e.output.strip()); sys.exit(1)
+print("Your handle: %s (the checks look only at your role, user and bucket)" % H)
+B = "clippy-iamlab-%s-%s" % (H, ACCOUNT)
+ROLE = "clippy-export-writer-" + H
+USER = "clippy-export-legacy-" + H
 passed = failed = 0
 
 
@@ -41,9 +47,9 @@ def listify(x):
 
 
 print("== The old key ==")
-leg = aws("iam", "list-access-keys", "--user-name", "clippy-export-legacy")
+leg = aws("iam", "list-access-keys", "--user-name", USER)
 keys = (leg or {}).get("AccessKeyMetadata", []) if leg is not None else []
-check("the leaked access key of clippy-export-legacy is deactivated or deleted (the first thing you do after a leak)", all(k["Status"] != "Active" for k in keys), "aws iam update-access-key --status Inactive ...")
+check("the leaked access key of %s is" % USER + " deactivated or deleted (the first thing you do after a leak)", all(k["Status"] != "Active" for k in keys), "aws iam update-access-key --status Inactive ...")
 check("no AWS keys in the repository", run("git grep -lE 'AKIA[0-9A-Z]{16}' -- . ':!.lab' ':!verify.sh'").stdout.strip() == "")
 
 print("== The role ==")
