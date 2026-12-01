@@ -20,17 +20,17 @@
 
 <p align="center"><img src="assets/divider.svg" alt="" width="100%"></p>
 
+**In short:** a program uses a password-like access key that leaked a year ago. You switch the key off, then give the program a role instead: AWS hands it short-lived credentials that can do only one thing.
+
+| You start with | You finish with |
+|----------------|-----------------|
+| an IAM user whose access key sits in a config file anyone can read | the key deactivated, a role `clippy-export-writer-<handle>` that works through STS, and a clean teardown |
+
 ## 🎬 The situation
 
 <p align="center"><img src="assets/gifs/situation.gif?v=d1e83742" width="300" alt="A long-lived key replaced by a temporary credential that expires"></p>
 
-**Interviewer:** *"Walk me through it. Your lead gave you the Clippy export job, with the words 'there is no documentation, the job just works, find out how'. What did you find?"*
-
-**You (after reading the repository):** *"The job runs as an IAM user. Its access key was generated a year ago, committed in a configuration file, and never rotated. Everyone who ever cloned the repository can read the bucket with the customer list."*
-
-**Interviewer:** *"A scan flagged it this morning. What do you do first, and what do you do second?"*
-
-That is the lab. The first job is to **stop the bleeding**: the key must stop working. The second is to **fix the design**: the export job should never hold a long-lived key at all. It should ask AWS Security Token Service for temporary credentials through a **role**, able to do one thing and expiring in an hour. You answer by doing, and the checker is the second interviewer.
+Clippy has an export job that writes customer data to an S3 bucket. It logs in with an IAM user's access key, created a year ago and committed to the repository, so everyone who cloned the code can read the customer list. A scan flagged it this morning. Your two answers: first **stop the bleeding** (the key must stop working), then **fix the design** (the job gets temporary credentials from a role and never holds a long-lived key again).
 
 > [!IMPORTANT]
 > **Your mission**
