@@ -44,6 +44,20 @@ Clippy has an export job that writes customer data to an S3 bucket. It logs in w
 
 <p align="center"><img src="assets/divider.svg" alt="" width="100%"></p>
 
+## Words you will meet
+
+| Word | In plain words |
+|------|----------------|
+| **access key** | a long-lived ID and secret that a program uses to log in. It never expires by itself |
+| **role** | an identity with **no password and no key** that something trusted can temporarily *become* |
+| **STS** | the AWS service that hands out short-lived credentials (`aws sts assume-role`) |
+| **trust policy** | the document on the role that answers "**who** may become me?" |
+| **permission policy** | the document on the role that answers "**what** may I do once someone is me?" |
+| **session token** | the third part of temporary credentials, next to the key ID and the secret. Without it they do not work |
+| **implicit deny** | in AWS everything is forbidden unless something allows it |
+
+<p align="center"><img src="assets/divider.svg" alt="" width="100%"></p>
+
 ## Part 0 - Set the scene
 
 1. **Fork** this repository, clone it, and create the scene:
@@ -72,6 +86,8 @@ B=clippy-iamlab-$(bash .lab/handle.sh)-$(aws sts get-caller-identity --query Acc
   aws s3 cp s3://$B/private/customers.txt - )
 ```
 
+**You should see** the identity of `clippy-export-legacy-<handle>`, the (empty) bucket listing with a `PRE private/` folder, and the contents of the customer list: the leaked key can read the customers. That is the problem.
+
 > [!NOTE]
 > **Think** `aws sts get-caller-identity` works with any valid credentials and needs no permission. Why is that useful to an attacker, and to you?
 
@@ -86,7 +102,7 @@ aws iam list-access-keys --user-name clippy-export-legacy-<handle>
 aws iam update-access-key --user-name clippy-export-legacy-<handle> --access-key-id <the key id> --status Inactive
 ```
 
-Run Part 1 again. What do you see now?
+Run Part 1 again. What do you see now? (You should get an error such as `InvalidClientTokenId` or `AuthFailure`: the key is dead.)
 
 > [!NOTE]
 > **Think** The key was committed to git a year ago. Deactivating it fixes the *key*. List what else you would do in the first ten minutes (the repository history, CloudTrail, other places the key was copied to). Why is deleting the file in a new commit not enough?
@@ -104,6 +120,36 @@ Create the role `clippy-export-writer-<handle>` (console first, then the CLI):
 > [!NOTE]
 > **Think** The permission policy and the trust policy are two different documents with two different questions. Say in one sentence what question each answers. If you swapped them by mistake, which error would you get?
 
+<details>
+<summary>Show the shape of the two documents and the CLI commands</summary>
+
+Save the trust policy as `trust.json` (replace the placeholder with **your** ARN from `aws sts get-caller-identity`) and the permission policy as `perm.json` (the bucket name is in `$B` from Part 1):
+
+```json
+{ "Version": "2012-10-17",
+  "Statement": [ { "Effect": "Allow",
+                   "Principal": { "AWS": "YOUR-ARN-HERE" },
+                   "Action": "sts:AssumeRole" } ] }
+```
+
+```json
+{ "Version": "2012-10-17",
+  "Statement": [ { "Effect": "Allow",
+                   "Action": "s3:PutObject",
+                   "Resource": "arn:aws:s3:::YOUR-BUCKET/exports/*" } ] }
+```
+
+```bash
+aws iam create-role --role-name clippy-export-writer-<handle> \
+  --assume-role-policy-document file://trust.json --max-session-duration 3600
+aws iam put-role-policy --role-name clippy-export-writer-<handle> \
+  --policy-name export-write --policy-document file://perm.json
+```
+
+Notice that the trust policy has a `Principal` (who) and the permission policy has a `Resource` (on what). If you ever put them in the wrong place, AWS tells you.
+
+</details>
+
 Wait ten seconds (IAM is eventually consistent).
 
 <p align="center"><img src="assets/divider.svg" alt="" width="100%"></p>
@@ -115,7 +161,18 @@ aws sts assume-role --role-arn arn:aws:iam::<account>:role/clippy-export-writer-
   --role-session-name export-job --duration-seconds 900
 ```
 
-The answer holds three values: `AccessKeyId`, `SecretAccessKey` and **`SessionToken`**, plus an `Expiration`. Export them (the three variables are `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`) in a subshell and run the tests:
+The answer holds three values: `AccessKeyId`, `SecretAccessKey` and **`SessionToken`**, plus an `Expiration`. Export them (the three variables are `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`) in a **subshell**, the part between `( ... )`, so they disappear when it ends and cannot leak into your normal terminal. One way:
+
+```bash
+read -r AK SK TOK < <(aws sts assume-role --role-arn arn:aws:iam::<account>:role/clippy-export-writer-<handle> \
+  --role-session-name export-job --duration-seconds 900 \
+  --query 'Credentials.[AccessKeyId,SecretAccessKey,SessionToken]' --output text)
+( export AWS_ACCESS_KEY_ID="$AK" AWS_SECRET_ACCESS_KEY="$SK" AWS_SESSION_TOKEN="$TOK"
+  aws sts get-caller-identity          # the ARN now says assumed-role/clippy-export-writer-<handle>
+  # ...the five tests go here, inside the parentheses )
+```
+
+The five tests:
 
 ```bash
 echo "report" | aws s3 cp - s3://$B/exports/report.csv     # should work
