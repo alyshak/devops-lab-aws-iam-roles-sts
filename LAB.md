@@ -45,7 +45,10 @@ Clippy has an export job that writes customer data to an S3 bucket. It logs in w
 
 Everyone on the course shares one AWS account, so every name carries **your handle** (your IAM user name, shortened; `setup.sh` prints it, or run `bash .lab/handle.sh`). Wherever this page says `<handle>`, use that word. Never touch something that carries someone else's. It creates the bucket `clippy-iamlab-<handle>-<your account id>` (with a private customer list in `private/` and nothing in `exports/`), the IAM user `clippy-export-legacy-<handle>`, and writes that user's access key to `.legacy-key.env` (gitignored; in the story, this is the file that was committed).
 
-2. Look at the user and its policy in the **IAM console**. What can it do? Which resources does it name?
+2. Look at the user and its policy in the **IAM console**: **IAM → Users →** `clippy-export-legacy-<handle>`, tab **Permissions** (click the policy to read its JSON) and tab **Security credentials** (the access key, status **Active**). What can it do? Which resources does it name?
+
+> [!TIP]
+> **Keep one terminal for the whole lab.** The commands below use two variables, `B` (the bucket) and `A` (your account id), that you set once in Part 1. If you open a new terminal, paste the two `A=` / `B=` lines again.
 
 ---
 
@@ -54,7 +57,8 @@ Everyone on the course shares one AWS account, so every name carries **your hand
 Use the leaked key from a shell that does **not** have your own credentials (the subshell below loads only the old key):
 
 ```bash
-B=clippy-iamlab-$(bash .lab/handle.sh)-$(aws sts get-caller-identity --query Account --output text)
+A=$(aws sts get-caller-identity --query Account --output text)
+B=clippy-iamlab-$(bash .lab/handle.sh)-$A
 ( set -a; . ./.legacy-key.env; set +a
   aws sts get-caller-identity
   aws s3 ls s3://$B/
@@ -76,7 +80,7 @@ aws iam list-access-keys --user-name clippy-export-legacy-<handle>
 aws iam update-access-key --user-name clippy-export-legacy-<handle> --access-key-id <the key id> --status Inactive
 ```
 
-Run Part 1 again. What do you see now? (You should get an error such as `InvalidClientTokenId` or `AuthFailure`: the key is dead.)
+(The key id is the value that starts with `AKIA` in the first command's output. In the console: **IAM → Users →** the legacy user **→ Security credentials → Actions → Deactivate**.) Run Part 1 again. What do you see now? (You should get an error such as `InvalidClientTokenId` or `AuthFailure`: the key is dead.)
 
 > **Think** The key was committed to git a year ago. Deactivating it fixes the *key*. List what else you would do in the first ten minutes (the repository history, CloudTrail, other places the key was copied to). Why is deleting the file in a new commit not enough?
 
@@ -84,7 +88,7 @@ Run Part 1 again. What do you see now? (You should get an error such as `Invalid
 
 ## Part 3 - Second answer: build the role
 
-Create the role `clippy-export-writer-<handle>` (console first, then the CLI):
+Create the role `clippy-export-writer-<handle>`. The console route: **IAM → Roles → Create role →** *Trusted entity type* **Custom trust policy** (paste the trust document), **Next**, skip the managed policies, name it, create it, then open the role and **Add permissions → Create inline policy → JSON**. The CLI route is in the box below. Either is fine; the rules are:
 
 1. **Trust policy**: who is allowed to assume the role. Trust **one** principal: your own identity (the ARN printed by `aws sts get-caller-identity`; for an assumed role or SSO session, the ARN of the *role*, not of the session). `Principal: "*"` would let anyone in the world try.
 2. **Maximum session duration**: 1 hour.
@@ -128,33 +132,42 @@ Wait ten seconds (IAM is eventually consistent).
 
 ## Part 4 - Become the role
 
+Assuming a role means asking STS for temporary credentials. Try the raw call once, to see what comes back:
+
 ```bash
-aws sts assume-role --role-arn arn:aws:iam::<account>:role/clippy-export-writer-<handle> \
+aws sts assume-role --role-arn arn:aws:iam::$A:role/clippy-export-writer-<handle> \
   --role-session-name export-job --duration-seconds 900
 ```
 
-The answer holds three values: `AccessKeyId`, `SecretAccessKey` and **`SessionToken`**, plus an `Expiration`. Export them (the three variables are `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`) in a **subshell**, the part between `( ... )`, so they disappear when it ends and cannot leak into your normal terminal. One way:
+The answer holds three values: `AccessKeyId`, `SecretAccessKey` and **`SessionToken`**, plus an `Expiration` about 15 minutes away. To use them, a program puts them in three environment variables (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN`). Do it inside a **subshell**, the part between `( ... )`, so the variables disappear when it ends and your own terminal never becomes the role.
+
+> [!IMPORTANT]
+> **Copy this whole block and paste it at once.** Everything between the parentheses runs *as the role*; when the closing `)` is reached you are yourself again. Replace `<handle>` first.
 
 ```bash
-read -r AK SK TOK < <(aws sts assume-role --role-arn arn:aws:iam::<account>:role/clippy-export-writer-<handle> \
+read -r AK SK TOK < <(aws sts assume-role --role-arn arn:aws:iam::$A:role/clippy-export-writer-<handle> \
   --role-session-name export-job --duration-seconds 900 \
   --query 'Credentials.[AccessKeyId,SecretAccessKey,SessionToken]' --output text)
-( export AWS_ACCESS_KEY_ID="$AK" AWS_SECRET_ACCESS_KEY="$SK" AWS_SESSION_TOKEN="$TOK"
-  aws sts get-caller-identity          # the ARN now says assumed-role/clippy-export-writer-<handle>
-  # ...the five tests go here, inside the parentheses )
+(
+  export AWS_ACCESS_KEY_ID="$AK" AWS_SECRET_ACCESS_KEY="$SK" AWS_SESSION_TOKEN="$TOK"
+  echo "--- who am I? (must say assumed-role/clippy-export-writer-<handle>)"
+  aws sts get-caller-identity --query Arn --output text
+  echo "--- 1 write exports/ (should WORK)"
+  echo "report" | aws s3 cp - s3://$B/exports/report.csv
+  echo "--- 2 write private/ (should be DENIED)"
+  echo "x" | aws s3 cp - s3://$B/private/x.csv
+  echo "--- 3 read the customers (should be DENIED)"
+  aws s3 cp s3://$B/private/customers.txt -
+  echo "--- 4 delete what I wrote (should be DENIED: write only)"
+  aws s3 rm s3://$B/exports/report.csv
+  echo "--- 5 list the bucket (should be DENIED)"
+  aws s3 ls s3://$B/
+)
 ```
 
-The five tests:
+Only test 1 succeeds, the other four print `AccessDenied`. If *all five* fail, read the first error: it is usually `AssumeRole` (your trust policy, see **Stuck?**). If your prompt shows a `>` and waits, a parenthesis or quote was lost in the paste: press `Ctrl+C` and paste again.
 
-```bash
-echo "report" | aws s3 cp - s3://$B/exports/report.csv     # should work
-echo "x"      | aws s3 cp - s3://$B/private/x.csv           # should be denied
-aws s3 cp s3://$B/private/customers.txt -                    # should be denied
-aws s3 rm s3://$B/exports/report.csv                         # should be denied: write only
-aws s3 ls s3://$B/                                           # should be denied
-```
-
-Read each `AccessDenied` message. Notice it says *"no identity-based policy allows the action"*: an **implicit deny**. Everything not allowed is denied.
+Read each `AccessDenied` message. Notice it says *"no identity-based policy allows the action"*: an **implicit deny**. Everything not allowed is denied. Afterwards run `aws sts get-caller-identity --query Arn --output text` in your normal terminal: it is **you** again, which proves the subshell kept the role contained.
 
 > **Think** The export job can write but cannot read back, list or delete what it wrote. Is that a bug or a feature? Who could still delete the file?
 
@@ -166,7 +179,7 @@ Read each `AccessDenied` message. Notice it says *"no identity-based policy allo
 ./verify.sh
 ```
 
-It reads the real IAM objects, assumes your role **as you** and runs the five tests above. Fix what is red and run it again until it ends with **ALL CHECKS PASSED**.
+It reads the real IAM objects, assumes your role **as you** and runs the same five tests. Fix what is red and run it again until it ends with **ALL CHECKS PASSED**.
 
 > **Stuck?** `AccessDenied` on `AssumeRole`: your trust policy names the wrong principal. `MalformedPolicyDocument`: a quote or comma in the JSON; use `file://policy.json`. A change does not take effect: wait ten seconds and retry.
 
