@@ -43,6 +43,8 @@ Clippy has an export job that writes customer data to an S3 bucket. It logs in w
 ./setup.sh
 ```
 
+Run it **without** `sudo`.
+
 Everyone on the course shares one AWS account, so every name carries **your handle** (your IAM user name, shortened; `setup.sh` prints it, or run `bash .lab/handle.sh`). Wherever this page says `<handle>`, use that word. Never touch something that carries someone else's. It creates the bucket `clippy-iamlab-<handle>-<your account id>` (with a private customer list in `private/` and nothing in `exports/`), the IAM user `clippy-export-legacy-<handle>`, and writes that user's access key to `.legacy-key.env` (gitignored; in the story, this is the file that was committed).
 
 2. Look at the user and its policy in the **IAM console**: **IAM → Users →** `clippy-export-legacy-<handle>`, tab **Permissions** (click the policy to read its JSON) and tab **Security credentials** (the access key, status **Active**). What can it do? Which resources does it name?
